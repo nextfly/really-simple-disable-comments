@@ -3,7 +3,7 @@
  * Plugin Name: Really Simple Disable Comments
  * Plugin URI: https://github.com/nextfly/really-simple-disable-comments
  * Description: Effortlessly disable all comments and trackback functionality across your entire WordPress site by activating this plugin.
- * Version: 0.5.0
+ * Version: 0.5.1
  * Author: NEXTFLY® Web Design
  * Author URI: https://www.nextflywebdesign.com/
  * Requires at least: 5.8
@@ -30,7 +30,7 @@ defined('ABSPATH') || exit;
 
 // Define the plugin version.
 if (!defined('RSDC_VERSION')) {
-    define('RSDC_VERSION', '0.5.0');
+    define('RSDC_VERSION', '0.5.1');
 }
 
 /**
@@ -93,6 +93,7 @@ class ReallySimpleDisableComments
         add_action('rest_api_init', array( $this, 'disable_comments_rest_post_fields' ));
         add_filter('rest_endpoints', array( $this, 'disable_comments_rest_endpoints' ));
         add_filter('rest_request_before_callbacks', array( $this, 'disable_comments_rest_gate' ), 10, 3);
+        add_filter('rest_request_after_callbacks', array( $this, 'disable_comments_rest_hide_forbidden' ), 10, 3);
         add_filter('xmlrpc_methods', array( $this, 'disable_comments_xmlrpc_pingback' ));
         add_filter('wp_headers', array( $this, 'disable_comments_remove_pingback_header' ));
 
@@ -280,16 +281,17 @@ class ReallySimpleDisableComments
     /**
      * Remove comment-related REST API endpoints.
      *
-     * WordPress 7.1 serves editorial Notes through the same controller as
-     * public comments, so the routes are left registered by default and
-     * policed by `disable_comments_rest_gate()` instead. When editorial Notes
-     * are switched off via `rsdc_allow_editorial_notes`, the routes are
+     * Editorial comments (Notes since WordPress 6.9, and Reactions to Notes
+     * since 7.2) are served through the same controller as public comments,
+     * so the routes are left registered by default and policed by
+     * `disable_comments_rest_gate()` instead. When editorial comments are
+     * switched off via `rsdc_allow_editorial_notes`, the routes are
      * unregistered outright, as they were before 0.5.0.
      *
      * @param  array $endpoints Registered REST API endpoints.
      * @return array
      * @since  0.4.0
-     * @version 0.5.0
+     * @version 0.5.1
      * @filter rest_endpoints
      * @filter rsdc_rest_endpoints Allows developers to modify the endpoint list after removal.
      */
@@ -307,23 +309,32 @@ class ReallySimpleDisableComments
     }
 
     /**
-     * Allow only editorial Note traffic through the comments REST route.
+     * Allow only editorial comment traffic through the comments REST route.
      *
-     * WordPress 7.1 added editorial Notes, stored as comments with
-     * `comment_type` of `note` and served through the same REST controller as
-     * public comments. This gate keeps the route available for Notes while
-     * returning the same `rest_no_route` 404 that earlier versions returned by
-     * unregistering the route entirely.
+     * Editorial comments are stored as comments with a `comment_type` of
+     * `note` (WordPress 6.9+) or `reaction` (WordPress 7.2+) and are served
+     * through the same REST controller as public comments. This gate keeps
+     * the route available for them while returning the same `rest_no_route`
+     * 404 that earlier versions returned by unregistering the route entirely.
      *
-     * Requests are denied by default: the collection route must ask for
-     * `type=note` explicitly (core defaults that parameter to `comment`), and
-     * single-item requests must resolve to a comment whose type is `note`.
+     * Requests are denied by default:
+     * - Logged-out requests are refused outright, since editorial comments
+     *   always need a logged-in editor.
+     * - The collection route must ask for an editorial `type` explicitly
+     *   (core defaults that parameter to `comment`).
+     * - Single-item requests must resolve to an editorial comment. The ID is
+     *   read the same way the controller reads it (`$request['id']`), because
+     *   a query-string `id` overrides the one in the URL.
+     *
+     * Permission errors core returns afterwards are turned into the same 404
+     * by `disable_comments_rest_hide_forbidden()` (see ADR 0001).
      *
      * @param  WP_REST_Response|WP_HTTP_Response|WP_Error|mixed $response Current response.
      * @param  array                                            $handler  Matched route handler.
      * @param  WP_REST_Request                                  $request  Current request.
      * @return WP_REST_Response|WP_HTTP_Response|WP_Error|mixed
      * @since  0.5.0
+     * @version 0.5.1
      * @filter rest_request_before_callbacks
      */
     public function disable_comments_rest_gate($response, $handler, $request)
@@ -332,24 +343,153 @@ class ReallySimpleDisableComments
             return $response;
         }
 
-        if (! $this->allow_editorial_notes()) {
+        if (! $this->is_gated_comments_request($request)) {
             return $response;
+        }
+
+        if (! is_user_logged_in()) {
+            return $this->comments_route_not_found();
+        }
+
+        if ($this->is_editorial_comment_request($request)) {
+            return $response;
+        }
+
+        return $this->comments_route_not_found();
+    }
+
+    /**
+     * Turn permission errors on the comments REST route into the gate's 404.
+     *
+     * Core answers 401/403 for an editorial comment the user may not see and
+     * 404 for an ID that does not exist, which would let anyone logged in
+     * probe for editorial comment IDs. Rewriting every 401/403 on these routes
+     * to `rest_no_route` gives "not allowed" and "doesn't exist" the same
+     * answer. Core still makes the permission decision; only the reply changes.
+     *
+     * This filter runs whether or not the permission check passed.
+     *
+     * @param  WP_REST_Response|WP_HTTP_Response|WP_Error|mixed $response Result of the route callbacks.
+     * @param  array                                            $handler  Matched route handler.
+     * @param  WP_REST_Request                                  $request  Current request.
+     * @return WP_REST_Response|WP_HTTP_Response|WP_Error|mixed
+     * @since  0.5.1
+     * @filter rest_request_after_callbacks
+     */
+    public function disable_comments_rest_hide_forbidden($response, $handler, $request)
+    {
+        if (! is_wp_error($response)) {
+            return $response;
+        }
+
+        if (! $this->is_gated_comments_request($request)) {
+            return $response;
+        }
+
+        $data   = $response->get_error_data();
+        $status = (is_array($data) && isset($data['status'])) ? (int) $data['status'] : 0;
+
+        if (401 !== $status && 403 !== $status) {
+            return $response;
+        }
+
+        return $this->comments_route_not_found();
+    }
+
+    /**
+     * Whether a REST request hits a comments route the gate is policing.
+     *
+     * The route is matched case-insensitively: WordPress matches REST routes
+     * that way, but `get_route()` keeps the client's casing.
+     *
+     * @param  WP_REST_Request|mixed $request Current request.
+     * @return bool
+     * @since  0.5.1
+     */
+    private function is_gated_comments_request($request)
+    {
+        if (! $this->allow_editorial_notes()) {
+            return false;
         }
 
         if (! $request instanceof WP_REST_Request) {
-            return $response;
+            return false;
         }
 
-        if (! preg_match('#^/wp/v2/comments(?:/(\d+))?$#i', $request->get_route(), $matches)) {
-            return $response;
+        return (bool) preg_match('#^/wp/v2/comments(?:/\d+)?$#i', $request->get_route());
+    }
+
+    /**
+     * Determine whether a comments REST request targets an editorial comment.
+     *
+     * Single item vs collection is decided by the URL capture alone
+     * (`get_url_params()`), never by the merged `id` parameter. The comment
+     * checked is then the one at `$request['id']`, which is the one the
+     * controller will act on.
+     *
+     * @param  WP_REST_Request $request Current request.
+     * @return bool
+     * @since  0.5.0
+     * @version 0.5.1
+     */
+    private function is_editorial_comment_request($request)
+    {
+        $types = $this->get_editorial_comment_types();
+
+        if (array_key_exists('id', $request->get_url_params())) {
+            $comment_id = (int) $request['id'];
+
+            if ($comment_id <= 0) {
+                return false;
+            }
+
+            $comment = get_comment($comment_id);
+
+            return ($comment instanceof WP_Comment) && in_array($comment->comment_type, $types, true);
         }
 
-        $comment_id = isset($matches[1]) ? (int) $matches[1] : 0;
+        return in_array($request->get_param('type'), $types, true);
+    }
 
-        if ($this->is_editorial_note_request($request, $comment_id)) {
-            return $response;
+    /**
+     * Comment types the gate lets through: the editorial comment types.
+     *
+     * `reaction` is only allowed when WordPress itself supports Reactions
+     * (7.2+). On older versions core has no reaction rules (parent must be a
+     * Note, one emoji per user, and so on), so a `reaction` request there
+     * would just create or read an unchecked comment.
+     *
+     * Support is detected by version rather than by probing the controller
+     * (for example `method_exists()` on a reaction helper), because those
+     * helpers are protected internals that may be renamed. Any suffix such as
+     * `-RC3` or `-beta1` is stripped first, because `version_compare()` ranks
+     * `7.2-RC3` below `7.2`.
+     *
+     * @return string[]
+     * @since  0.5.1
+     */
+    private function get_editorial_comment_types()
+    {
+        $types   = array( 'note' );
+        $version = preg_replace('/-.*$/', '', (string) get_bloginfo('version'));
+
+        if (version_compare($version, '7.2', '>=')) {
+            $types[] = 'reaction';
         }
 
+        return $types;
+    }
+
+    /**
+     * The 404 the comments routes give for anything that isn't allowed.
+     *
+     * Matches the error WordPress returns for an unregistered route.
+     *
+     * @return WP_Error
+     * @since  0.5.1
+     */
+    private function comments_route_not_found()
+    {
         return new WP_Error(
             'rest_no_route',
             __('No route was found matching the URL and request method.', 'really-simple-disable-comments'),
@@ -358,30 +498,14 @@ class ReallySimpleDisableComments
     }
 
     /**
-     * Determine whether a comments REST request targets an editorial Note.
+     * Whether editorial comments are allowed through the comments REST route.
      *
-     * @param  WP_REST_Request $request    Current request.
-     * @param  int             $comment_id Comment ID from the route, or 0 for the collection route.
-     * @return bool
-     * @since  0.5.0
-     */
-    private function is_editorial_note_request($request, $comment_id)
-    {
-        if ($comment_id > 0) {
-            $comment = get_comment($comment_id);
-
-            return ($comment instanceof WP_Comment) && 'note' === $comment->comment_type;
-        }
-
-        return 'note' === $request->get_param('type');
-    }
-
-    /**
-     * Whether editorial Notes are allowed through the comments REST route.
+     * One switch covers both Notes and Reactions.
      *
      * @return bool
      * @since  0.5.0
-     * @filter rsdc_allow_editorial_notes Set to false to restore pre-0.5.0 behavior.
+     * @version 0.5.1
+     * @filter rsdc_allow_editorial_notes Set to false to block Notes and Reactions (pre-0.5.0 behavior).
      */
     private function allow_editorial_notes()
     {

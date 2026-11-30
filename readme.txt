@@ -2,9 +2,9 @@
 Contributors: nextfly
 Tags: comments, disable comments, disable trackbacks, disable pingbacks
 Requires at least: 5.8
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.5.0
+Stable tag: 0.5.1
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,7 +20,7 @@ Really Simple Disable Comments is a lightweight plugin that completely disables 
 * Removes comment-related UI elements
 * Disables trackbacks and pingbacks
 * Blocks direct comment submission to wp-comments-post.php (403 response)
-* Blocks the comment REST API endpoints (/wp/v2/comments), while keeping WordPress 7.1 editorial Notes working
+* Blocks the comment REST API endpoints (/wp/v2/comments), while keeping editorial comments working: Notes (WordPress 6.9+) and their Reactions (WordPress 7.2+)
 * Stops comment blocks rendering at all on block themes, so comment text never reaches the page source
 * Disables comment feeds and removes their autodiscovery links
 * Disables XML-RPC pingback methods
@@ -35,7 +35,7 @@ Really Simple Disable Comments is a lightweight plugin that completely disables 
 
 * Comment forms and displays
 * Direct comment submission via wp-comments-post.php
-* Comment REST API reads and writes (/wp/v2/comments), except WordPress 7.1 editorial Notes
+* Comment REST API reads and writes (/wp/v2/comments), except Notes and Reactions from logged-in users
 * Comment block output on block themes (markup is removed, not just hidden)
 * Comment feeds (/comments/feed/ and per-post comment feeds) and their <head> links
 * XML-RPC pingback methods
@@ -59,7 +59,7 @@ The plugin includes various filters and actions for developers to customize its 
 * `rsdc_rest_endpoints` - Filter the REST endpoints array during REST bootstrap (comment endpoints are only unset when `rsdc_allow_editorial_notes` returns false)
 * `rsdc_xmlrpc_methods` - Filter the XML-RPC methods array after pingback methods are removed
 * `rsdc_rest_post_response` - Filter the normalized WP_REST_Response for post objects
-* `rsdc_allow_editorial_notes` - Return false to unregister the comment REST routes entirely, as in 0.4.0 (also disables WordPress 7.1 editorial Notes)
+* `rsdc_allow_editorial_notes` - Return false to unregister the comment REST routes entirely, as in 0.4.0 (also disables Notes and Reactions)
 * `rsdc_disable_comment_feeds` - Return false to leave comment feeds and their autodiscovery links alone
 * `rsdc_disable_comment_block_output` - Return false to let comment-related blocks render their markup again
 * `rsdc_comment_block_types` - Filter the list of comment-related block types the plugin hides and suppresses (register it on `plugins_loaded` so it applies before the first lookup)
@@ -84,9 +84,9 @@ No, this plugin is designed to completely disable comments across all post types
 
 No, the plugin is very lightweight and only adds the necessary hooks to disable comment functionality.
 
-= Does this break WordPress 7.1 editorial Notes? =
+= Does this break Notes? =
 
-No. Editorial Notes are private annotations collaborators leave on a post, and WordPress serves them over the same REST route as public comments. The plugin keeps that route available for Notes only, so Notes keep working while public comment data stays blocked. Use the `rsdc_allow_editorial_notes` filter to turn Notes off as well. The route itself stays registered, so it is still listed at `/wp-json/wp/v2` and still answers `OPTIONS` with the comment schema; every request that is not Note traffic gets the same `404 rest_no_route` as before.
+No. Notes (WordPress 6.9+) are private annotations collaborators leave on a post, and Reactions (WordPress 7.2+) are emoji responses to those Notes. WordPress serves both over the same REST route as public comments. The plugin keeps that route open to logged-in users for Notes and Reactions only, so they keep working while public comment data stays blocked. Use the `rsdc_allow_editorial_notes` filter to turn both off. The route itself stays registered, so it is still listed at `/wp-json/wp/v2` and still answers `OPTIONS` with the comment schema. Every other request, including logged-out requests and requests the user is not allowed to make, gets the same `404 rest_no_route`, so asking for a single comment no longer reveals whether a Note with that ID exists.
 
 = What happens to my comment feeds? =
 
@@ -97,6 +97,13 @@ No. Editorial Notes are private annotations collaborators leave on a post, and W
 On block themes the plugin now stops comment blocks producing output at all, rather than only hiding them with CSS. Commenter names, comment text and avatar URLs no longer ship with the page, so scrapers and crawlers cannot read them. Use the `rsdc_disable_comment_block_output` filter to restore the old behavior.
 
 == Changelog ==
+
+= 0.5.1 =
+* Closed a REST API loophole that let visitors read approved public comments while comments were disabled
+* /wp/v2/comments now gives the same 404 rest_no_route to logged-out requests and to requests a logged-in user is not allowed to make, so asking for a single comment no longer reveals whether a Note with that ID exists
+* Reactions (new in WordPress 7.2) now work
+* Tested up to WordPress 7.2 (checked against 7.2 RC3)
+* Docs: Notes arrived in WordPress 6.9, not 7.1
 
 = 0.5.0 =
 * Enqueue the front-end hide styles on wp_enqueue_scripts so they print inside <head> instead of after the page content
@@ -130,6 +137,9 @@ On block themes the plugin now stops comment blocks producing output at all, rat
 * Initial release
 
 == Upgrade Notice ==
+
+= 0.5.1 =
+Closes a REST API loophole that let visitors read approved public comments, and makes Reactions work on WordPress 7.2.
 
 = 0.5.0 =
 Comment feeds now return 404 and comment markup is no longer output on block themes. WordPress 7.1 editorial Notes keep working. Three new filters let you switch each behavior off.
