@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+* Closed a REST API loophole that let visitors read approved public comments while comments were disabled
+* `/wp/v2/comments` now gives the same `404 rest_no_route` to logged-out requests and to requests a logged-in user is not allowed to make, so asking for a single comment no longer reveals whether a Note with that ID exists
+* Reactions (new in WordPress 7.2) now work
+* Tested up to WordPress 7.2 (checked against 7.2 RC3)
+* Docs: Notes arrived in WordPress 6.9, not 7.1
+
 ## 0.5.0
 * Enqueue the front-end hide styles on `wp_enqueue_scripts` so they are printed inside `<head>` instead of after the page content
 * Stop comment-related blocks rendering at all via `render_block`, so commenter names, comment text and avatar URLs no longer appear in the page source on block themes
