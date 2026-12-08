@@ -398,14 +398,11 @@ class ReallySimpleDisableComments
     }
 
     /**
-     * Drop the `Allow` header from the gate's 404s on the comments routes.
+     * Drop the `Allow` header from single-comment responses the gate would refuse.
      *
-     * Core's `rest_send_allow_header()` (on `rest_post_dispatch`, priority 10)
-     * runs the controller's own permission callbacks, outside the gate. For a
-     * comment the user could read without this plugin, such as an approved
-     * public comment, it adds `Allow: GET` to the 404; for a missing ID it
-     * adds nothing. That would let anyone list which comment IDs exist.
-     * Removing the header keeps every refused request identical.
+     * Core's `rest_send_allow_header()` runs permission callbacks outside the
+     * gate (also on OPTIONS and parameter errors), so its `Allow: GET` would
+     * reveal which public comment IDs exist.
      *
      * @param  WP_HTTP_Response|mixed $response Response about to be sent.
      * @param  WP_REST_Server|mixed   $server   REST server instance.
@@ -416,7 +413,7 @@ class ReallySimpleDisableComments
      */
     public function disable_comments_rest_strip_allow_header($response, $server, $request)
     {
-        if (! $response instanceof WP_HTTP_Response || 404 !== $response->get_status()) {
+        if (! $response instanceof WP_HTTP_Response) {
             return $response;
         }
 
@@ -424,9 +421,15 @@ class ReallySimpleDisableComments
             return $response;
         }
 
-        $data = $response->get_data();
+        if (! array_key_exists('id', $request->get_url_params())) {
+            return $response;
+        }
 
-        if (! is_array($data) || ! isset($data['code']) || 'rest_no_route' !== $data['code']) {
+        $data           = $response->get_data();
+        $is_gate_404    = is_array($data) && isset($data['code']) && 'rest_no_route' === $data['code'];
+        $gate_lets_past = is_user_logged_in() && $this->is_editorial_comment_request($request);
+
+        if ($gate_lets_past && ! $is_gate_404) {
             return $response;
         }
 
