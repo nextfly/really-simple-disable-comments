@@ -94,6 +94,7 @@ class ReallySimpleDisableComments
         add_filter('rest_endpoints', array( $this, 'disable_comments_rest_endpoints' ));
         add_filter('rest_request_before_callbacks', array( $this, 'disable_comments_rest_gate' ), 10, 3);
         add_filter('rest_request_after_callbacks', array( $this, 'disable_comments_rest_hide_forbidden' ), 10, 3);
+        add_filter('rest_post_dispatch', array( $this, 'disable_comments_rest_strip_allow_header' ), 11, 3);
         add_filter('xmlrpc_methods', array( $this, 'disable_comments_xmlrpc_pingback' ));
         add_filter('wp_headers', array( $this, 'disable_comments_remove_pingback_header' ));
 
@@ -394,6 +395,52 @@ class ReallySimpleDisableComments
         }
 
         return $this->comments_route_not_found();
+    }
+
+    /**
+     * Drop the `Allow` header from the gate's 404s on the comments routes.
+     *
+     * Core's `rest_send_allow_header()` (on `rest_post_dispatch`, priority 10)
+     * runs the controller's own permission callbacks, outside the gate. For a
+     * comment the user could read without this plugin, such as an approved
+     * public comment, it adds `Allow: GET` to the 404; for a missing ID it
+     * adds nothing. That would let anyone list which comment IDs exist.
+     * Removing the header keeps every refused request identical.
+     *
+     * @param  WP_HTTP_Response|mixed $response Response about to be sent.
+     * @param  WP_REST_Server|mixed   $server   REST server instance.
+     * @param  WP_REST_Request|mixed  $request  Current request.
+     * @return WP_HTTP_Response|mixed
+     * @since  0.5.1
+     * @filter rest_post_dispatch
+     */
+    public function disable_comments_rest_strip_allow_header($response, $server, $request)
+    {
+        if (! $response instanceof WP_HTTP_Response || 404 !== $response->get_status()) {
+            return $response;
+        }
+
+        if (! $this->is_gated_comments_request($request)) {
+            return $response;
+        }
+
+        $data = $response->get_data();
+
+        if (! is_array($data) || ! isset($data['code']) || 'rest_no_route' !== $data['code']) {
+            return $response;
+        }
+
+        $headers = $response->get_headers();
+
+        foreach (array_keys($headers) as $name) {
+            if (0 === strcasecmp((string) $name, 'Allow')) {
+                unset($headers[ $name ]);
+            }
+        }
+
+        $response->set_headers($headers);
+
+        return $response;
     }
 
     /**
